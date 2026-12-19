@@ -63,7 +63,8 @@ TEST_FUNC(sa_response_status,
 
     close(listener);
     listener = -1;
-    g_sa_io_timeout = (struct timeval) { .tv_sec = 0, .tv_usec = 100000 };
+    g_sa_io_timeout.tv_sec = 0;
+    g_sa_io_timeout.tv_usec = 100000;
     snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), "%s", address.sun_path);
     for (int i = 0; i < case_count; ++i) {
         char request[] = "test";
