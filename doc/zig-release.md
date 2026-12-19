@@ -53,6 +53,33 @@ service features were not.
   requires the capability mask 0x4D, and unavailable move/front-window
   operations report failure.
 
+## macOS 27.3 (26C62)
+
+Found after the 27.3 update on Apple Silicon, 2026-12-19.
+
+- `SLSPerformAsynchronousBridgedWindowManagementOperation` with
+  `SLSBridgedMoveWindowsToManagedSpaceOperation` still resolves, but
+  WindowServer ignores it: `window --space` returned success and the window
+  stayed put. The Dock payload's `SA_OPCODE_WINDOW_TO_SPACE` (0x13) still
+  moves windows, so `space_manager_move_window_to_space` and
+  `space_manager_move_window_list_to_space` try the payload first.
+  Without the payload (SIP enabled) they still use the bridged operation,
+  which is broken on 27.3.
+- The payload loaded and `space --focus` worked on 27.3 without new Dock
+  signatures.
+- Installing: replace `/usr/local/bin/yabai-zig` with a new file
+  (`rm` then `cp`, or `install`). `cp` over the existing file keeps the
+  inode, and macOS then kills every launch with SIGKILL (exit 137), which
+  also breaks every skhd hotkey.
+- Each new ad-hoc build loses the Accessibility grant and changes the
+  sha256 in the `--load-sa` sudoers rule; re-add the binary in
+  Privacy & Security > Accessibility and update the rule. After the
+  daemon aborts with "could not access accessibility features", launchd
+  does not restart it; run
+  `launchctl kickstart -k gui/$(id -u)/com.fakebizprez.yabai-zig`.
+- Startup can take about two minutes while the daemon searches for
+  windows on inactive Spaces; the socket appears only after that.
+
 ## Known issues
 
 - Moving or reordering entire Spaces is unsupported on macOS 27, as in

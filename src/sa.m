@@ -420,6 +420,9 @@ out:
 #define pack(v) memcpy(bytes+length, &v, sizeof(v)); length += sizeof(v)
 #define sa_payload_send(op) *(int16_t*)bytes = length-sizeof(length), bytes[sizeof(length)] = op, scripting_addition_send_bytes(bytes, length)
 
+// Commands run on the event loop, so a Dock that accepts but never answers must not stall it.
+static struct timeval g_sa_io_timeout = { .tv_sec = 2, .tv_usec = 0 };
+
 static bool scripting_addition_send_bytes(char *bytes, int length)
 {
     int sockfd;
@@ -427,7 +430,11 @@ static bool scripting_addition_send_bytes(char *bytes, int length)
     bool result = false;
 
     if (socket_open(&sockfd)) {
-        if (socket_connect(sockfd, g_sa_socket_file)) {
+        // Without a bounded wait, fail the request so the caller falls back instead of risking a hang.
+        // AF_UNIX connect does not block on a full backlog; XNU refuses it with ECONNREFUSED.
+        bool bounded = setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout)) == 0 &&
+                       setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout)) == 0;
+        if (bounded && socket_connect(sockfd, g_sa_socket_file)) {
             if (send(sockfd, bytes, length, 0) != -1) {
                 // The payload replies with one status byte; no reply means it never ran the command.
                 result = recv(sockfd, &dummy, 1, 0) == 1 && dummy == SA_RESPONSE_SUCCESS;
@@ -602,16 +609,31 @@ bool scripting_addition_order_window_in(uint32_t *window_list, int window_count)
     return sa_payload_send(SA_OPCODE_WINDOW_ORDER_IN);
 }
 
+// Header: int16 length, opcode, sid, count. The payload rejects a frame whose body fills the buffer.
+#define SA_WINDOW_LIST_CHUNK ((SA_SOCKET_BUFF_LEN - 1 - (int) (sizeof(int16_t) + 1 + sizeof(uint64_t) + sizeof(int))) / (int) sizeof(uint32_t))
+
 bool scripting_addition_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
 {
-    sa_payload_init();
-    pack(sid);
-    pack(window_count);
-    for (int i = 0; i < window_count; ++i) {
-        pack(window_list[i]);
+    // Large lists go out in several frames so each fits the payload buffer.
+    for (int start = 0; start < window_count || start == 0; start += SA_WINDOW_LIST_CHUNK) {
+        int count = window_count - start;
+        if (count > SA_WINDOW_LIST_CHUNK) count = SA_WINDOW_LIST_CHUNK;
+        if (count < 0) count = 0;
+
+        sa_payload_init();
+        pack(sid);
+        pack(count);
+        for (int i = 0; i < count; ++i) {
+            pack(window_list[start+i]);
+        }
+        bool sent = (sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE));
+        if (!sent) return false;
     }
-    return sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE);
+
+    return true;
 }
+
+#undef SA_WINDOW_LIST_CHUNK
 
 bool scripting_addition_move_window_to_space(uint64_t sid, uint32_t wid)
 {
