@@ -15,6 +15,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Socket frames are validated before they are decoded.
 - Every build is ad-hoc signed; `make sign` (and a release with a certificate configured) replaces that with a stable identity.
 
+### Fixed
+- Moving windows between Spaces silently did nothing on macOS 27.3: the system ignores the bridged window-management operation without an error. Window moves now go through the Dock scripting addition first and fall back to the bridged operation only when the payload is not loaded.
+
 # Upstream history (asmvik/yabai)
 
 ## [Unreleased]
