@@ -624,7 +624,8 @@ bool scripting_addition_move_window_list_to_space(uint64_t sid, uint32_t *window
         for (int i = 0; i < count; ++i) {
             pack(window_list[start+i]);
         }
-        if (!sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE)) return false;
+        bool sent = (sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE));
+        if (!sent) return false;
     }
 
     return true;
