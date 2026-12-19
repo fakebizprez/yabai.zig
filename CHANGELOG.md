@@ -16,7 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Every build is ad-hoc signed; `make sign` (and a release with a certificate configured) replaces that with a stable identity.
 
 ### Fixed
-- Moving windows between Spaces silently did nothing on macOS 27.3: the system ignores the bridged window-management operation without an error. Window moves now go through the Dock scripting addition first and fall back to the bridged operation only when the payload is not loaded.
+- Moving windows between Spaces silently did nothing on macOS 27.3: the system ignores the bridged window-management operation without an error. Window moves now go through the Dock scripting addition first and fall back to the bridged operation when the payload request fails, so the fix needs a loaded payload; with SIP enabled, window moves stay broken on 27.3.
+- Requests to the Dock payload time out after 2 seconds instead of blocking the event loop, and large window lists are sent in several frames instead of overflowing the request buffer.
 
 # Upstream history (asmvik/yabai)
 

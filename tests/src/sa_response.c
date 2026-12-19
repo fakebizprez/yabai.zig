@@ -1,11 +1,7 @@
 #include <errno.h>
-#include <signal.h>
-#include <sys/time.h>
-
-static void sa_response_interrupt(int signo) { (void) signo; }
 
 /* reply == -1: close without replying; reply == -2: hold the connection open so the
- * client's recv is interrupted and returns -1; otherwise send that one status byte. */
+ * client's recv hits its timeout and returns -1; otherwise send that one status byte. */
 static const struct { int reply; bool expected; } sa_response_cases[] = {
     { -1,   false },
     { -2,   false },
@@ -23,8 +19,7 @@ TEST_FUNC(sa_response_status,
     char previous_path[sizeof(g_sa_socket_file)];
     memcpy(previous_path, g_sa_socket_file, sizeof(previous_path));
     struct sockaddr_un address = {0};
-    struct sigaction interrupt = {0};
-    struct sigaction previous_action = {0};
+    struct timeval previous_timeout = g_sa_io_timeout;
     int listener = -1;
     bool created = mkdtemp(directory) != NULL;
     TEST_CHECK(created, true);
@@ -68,19 +63,13 @@ TEST_FUNC(sa_response_status,
 
     close(listener);
     listener = -1;
-    interrupt.sa_handler = sa_response_interrupt;
-    sigaction(SIGALRM, &interrupt, &previous_action);
+    g_sa_io_timeout = (struct timeval) { .tv_sec = 0, .tv_usec = 100000 };
     snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), "%s", address.sun_path);
     for (int i = 0; i < case_count; ++i) {
-        struct itimerval timer = { .it_value = { .tv_usec = cases[i].reply == -2 ? 100000 : 0 } };
-        setitimer(ITIMER_REAL, &timer, NULL);
         char request[] = "test";
         bool sent = scripting_addition_send_bytes(request, sizeof(request));
-        struct itimerval off = {0};
-        setitimer(ITIMER_REAL, &off, NULL);
         TEST_CHECK(sent, cases[i].expected);
     }
-    sigaction(SIGALRM, &previous_action, NULL);
     int status = 0;
     pid_t waited;
     do { waited = waitpid(server, &status, 0); } while (waited == -1 && errno == EINTR);
@@ -88,6 +77,7 @@ TEST_FUNC(sa_response_status,
     TEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, true);
 
 cleanup:
+    g_sa_io_timeout = previous_timeout;
     memcpy(g_sa_socket_file, previous_path, sizeof(previous_path));
     if (listener != -1) close(listener);
     if (created) {
