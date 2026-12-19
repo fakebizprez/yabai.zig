@@ -430,9 +430,11 @@ static bool scripting_addition_send_bytes(char *bytes, int length)
     bool result = false;
 
     if (socket_open(&sockfd)) {
-        setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout));
-        setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout));
-        if (socket_connect(sockfd, g_sa_socket_file)) {
+        // Without a bounded wait, fail the request so the caller falls back instead of risking a hang.
+        // AF_UNIX connect does not block on a full backlog; XNU refuses it with ECONNREFUSED.
+        bool bounded = setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout)) == 0 &&
+                       setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &g_sa_io_timeout, sizeof(g_sa_io_timeout)) == 0;
+        if (bounded && socket_connect(sockfd, g_sa_socket_file)) {
             if (send(sockfd, bytes, length, 0) != -1) {
                 // The payload replies with one status byte; no reply means it never ran the command.
                 result = recv(sockfd, &dummy, 1, 0) == 1 && dummy == SA_RESPONSE_SUCCESS;
