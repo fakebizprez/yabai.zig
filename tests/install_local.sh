@@ -386,6 +386,13 @@ check status_is 0
 check contains "$CASE/out" "it runs /somewhere/else/yabai-zig, not $DEST/yabai-zig"
 check lacks "$CASE/out" "the service is running the new build"
 
+setup service_with_unknown_program_is_not_called_the_new_build
+: > "$STATE/program"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check contains "$CASE/out" "launchctl did not say which binary it runs"
+check lacks "$CASE/out" "the service is running the new build"
+
 setup missing_build
 rm "$BUILD"
 run --dest "$DEST"

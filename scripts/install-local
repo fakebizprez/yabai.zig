@@ -190,7 +190,9 @@ pkill -u "$uid" -x yabai-zig 2>/dev/null || true
 launchctl kickstart -k "$service" >/dev/null
 sleep "$START_WAIT"
 if running; then
-    if [ -n "$program" ] && [ "$program" != "$dest" ]; then
+    if [ -z "$program" ]; then
+        note "the service restarted, but launchctl did not say which binary it runs, so it may not be $dest"
+    elif [ "$program" != "$dest" ]; then
         note "the service restarted, but it runs $program, not $dest; reinstall the service from $dest to switch it over"
     else
         note "the service is running the new build"
