@@ -61,8 +61,11 @@ case "$built" in
     *+*) built_commit=${built#*+};;
     *) built_commit=;;
 esac
-if [ -n "$built_commit" ] && head=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null); then
-    if [ "${built_commit%-dirty}" != "$head" ] && [ "$force" -eq 0 ]; then
+if head=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null); then
+    if [ -z "$built_commit" ]; then
+        # A build from before --version named its commit is the likeliest stale one.
+        [ "$force" -eq 1 ] || die "$BUILD does not say which commit it was built from, so it may be older than the checkout; run 'make install' first, or pass --force"
+    elif [ "${built_commit%-dirty}" != "$head" ] && [ "$force" -eq 0 ]; then
         die "$BUILD was built from $built_commit but the checkout is at $head; run 'make install' first, or pass --force"
     fi
     dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null || true)
@@ -120,12 +123,23 @@ fi
 update_sudoers=0
 if [ -e "$SUDOERS" ]; then
     $sudoers_sudo cat "$SUDOERS" > "$tmp/old"
-    sed -E "s/sha256:[0-9a-fA-F]{64}/sha256:$new_sum/g" "$tmp/old" > "$tmp/new"
+    # Only rules that name the binary being installed are touched; a rule for
+    # another path, or a hash in a comment, keeps its value.
+    awk -v dest="$dest" -v sum="$new_sum" '
+        function names_dest(line,    at, rest) {
+            at = index(line, " " dest)
+            if (!at) return 0
+            rest = substr(line, at + length(dest) + 1)
+            return rest == "" || rest ~ /^[ \t,]/
+        }
+        !/^[ \t]*#/ && names_dest($0) { gsub(/sha256:[0-9a-fA-F]+/, "sha256:" sum) }
+        { print }
+    ' "$tmp/old" > "$tmp/new"
     if ! cmp -s "$tmp/old" "$tmp/new"; then
         visudo -cf "$tmp/new" >/dev/null || die "the updated sudoers rule did not validate; nothing was changed"
         update_sudoers=1
-    elif ! grep -q "sha256:$new_sum" "$tmp/old"; then
-        note "$SUDOERS has no sha256 to update; left unchanged"
+    elif ! grep -F " $dest" "$tmp/old" | grep -q "sha256:$new_sum"; then
+        note "$SUDOERS has no sha256 rule for $dest; left unchanged"
     fi
 else
     note "no $SUDOERS, so there is no --load-sa rule to update"
@@ -136,9 +150,11 @@ dest_sudo=sudo
 if [ "$new_sum" = "$old_sum" ]; then
     note "$dest is already this build"
 else
-    # A new file, not an overwrite: macOS 27.3 kills a binary replaced in place.
-    $dest_sudo rm -f "$dest"
-    $dest_sudo install -m 755 "$BUILD" "$dest"
+    # Write the new file beside the old one and rename it into place, so the
+    # path is never left without a binary. The rename makes the path a new
+    # file; macOS 27.3 kills a binary whose contents were overwritten in place.
+    $dest_sudo install -m 755 "$BUILD" "$dest.new"
+    $dest_sudo mv -f "$dest.new" "$dest"
     note "installed $dest ($built)"
 fi
 
@@ -156,20 +172,29 @@ if [ "$restart" -eq 0 ]; then
     exit 0
 fi
 
-service="gui/$(id -u)/$LABEL"
+uid=$(id -u)
+service="gui/$uid/$LABEL"
 if ! launchctl print "$service" >/dev/null 2>&1; then
     note "the $LABEL service is not loaded; start it with: yabai-zig --start-service"
     exit 0
 fi
 
-running() { pgrep -x yabai-zig >/dev/null 2>&1; }
+# The service file records the path it was installed from, which can be a
+# different copy than the one just replaced.
+program=$(launchctl print "$service" 2>/dev/null | sed -n 's/^[[:space:]]*program = //p' | head -n 1)
+
+running() { pgrep -u "$uid" -x yabai-zig >/dev/null 2>&1; }
 
 # Also stops a copy started by hand, which would hold the lock the service needs.
-pkill -x yabai-zig 2>/dev/null || true
+pkill -u "$uid" -x yabai-zig 2>/dev/null || true
 launchctl kickstart -k "$service" >/dev/null
 sleep "$START_WAIT"
 if running; then
-    note "the service is running the new build"
+    if [ -n "$program" ] && [ "$program" != "$dest" ]; then
+        note "the service restarted, but it runs $program, not $dest; reinstall the service from $dest to switch it over"
+    else
+        note "the service is running the new build"
+    fi
     exit 0
 fi
 

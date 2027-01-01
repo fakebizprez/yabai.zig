@@ -28,12 +28,12 @@ sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # A stand-in for the daemon: answers --version, and when started without
 # arguments records that it was started from the terminal. It is slow on
 # purpose, so a test that does not wait for it fails every time.
-fake_binary() { # path commit marker
+fake_binary() { # path version-suffix marker
     cat > "$1" <<EOF
 #!/bin/sh
 # $3
 case "\${1:-}" in
-    --version) echo "yabai-zig-v7.1.25+$2";;
+    --version) echo "yabai-zig-v7.1.25$2";;
     *)
         /bin/sleep 0.2
         : > "\$STATE/direct-started"
@@ -72,7 +72,7 @@ EOF
 #!/bin/sh
 echo "launchctl $*" >> "$STATE/calls"
 case "$1" in
-    print) [ -e "$STATE/service-loaded" ];;
+    print) [ -e "$STATE/service-loaded" ] && printf '\tprogram = %s\n' "$(cat "$STATE/program")";;
     kickstart) [ ! -e "$STATE/service-ok" ] || : > "$STATE/running";;
 esac
 EOF
@@ -117,10 +117,28 @@ while [ ! -e "$STATE/direct-done" ] && [ "$i" -lt 200 ]; do
 done
 EOF
 
+    # Emulates root inside the sandbox: unlocks the directories a test made
+    # read-only for the length of the command, and drops the ownership flags
+    # that only root may use.
     cat > "$STUBS/sudo" <<'EOF'
 #!/bin/sh
 echo "sudo $*" >> "$STATE/calls"
-exec "$@"
+locked=$(cat "$STATE/locked" 2>/dev/null)
+# shellcheck disable=SC2086
+[ -z "$locked" ] || chmod u+w $locked
+skip=0
+first=1
+for arg in "$@"; do
+    if [ "$first" -eq 1 ]; then set --; first=0; fi
+    if [ "$skip" -eq 1 ]; then skip=0; continue; fi
+    case "$arg" in -o|-g) skip=1; continue;; esac
+    set -- "$@" "$arg"
+done
+"$@"
+rc=$?
+# shellcheck disable=SC2086
+[ -z "$locked" ] || chmod u-w $locked
+exit $rc
 EOF
 
     chmod 755 "$STUBS"/*
@@ -141,12 +159,13 @@ setup() {
     export STATE
     write_stubs
 
-    fake_binary "$BUILD" aaaaaaa "new build"
-    fake_binary "$DEST/yabai-zig" 0000000 "old build"
+    fake_binary "$BUILD" +aaaaaaa "new build"
+    fake_binary "$DEST/yabai-zig" +0000000 "old build"
     OLD_SUM=$(sum_of "$DEST/yabai-zig")
     printf '# keep this comment\nme ALL=(root) NOPASSWD: sha256:%s %s --load-sa\n' "$OLD_SUM" "$DEST/yabai-zig" > "$SUDOERS"
 
     echo aaaaaaa > "$STATE/head"
+    echo "$DEST/yabai-zig" > "$STATE/program"
     : > "$STATE/calls"
     : > "$STATE/service-loaded"
     : > "$STATE/service-ok"
@@ -170,7 +189,7 @@ check contains "$DEST/yabai-zig" "# signed: Test ID"
 check contains "$SUDOERS" "sha256:$(sum_of "$BUILD") $DEST/yabai-zig --load-sa"
 check lacks "$SUDOERS" "$OLD_SUM"
 check contains "$SUDOERS" "# keep this comment"
-check contains "$STATE/calls" "pkill -x yabai-zig"
+check contains "$STATE/calls" "pkill -u $(id -u) -x yabai-zig"
 check contains "$STATE/calls" "launchctl kickstart -k gui/$(id -u)/com.fakebizprez.yabai-zig"
 check contains "$CASE/out" "the service is running the new build"
 check test ! -e "$STATE/direct-started"
@@ -227,7 +246,7 @@ check status_is 0
 check same_file "$BUILD" "$DEST/yabai-zig"
 
 setup dirty_build_of_the_same_commit_is_allowed
-fake_binary "$BUILD" aaaaaaa-dirty "new build"
+fake_binary "$BUILD" +aaaaaaa-dirty "new build"
 run --dest "$DEST" --identity "Test ID"
 check status_is 0
 check contains "$CASE/out" "uncommitted changes"
@@ -297,6 +316,75 @@ run --identity "Test ID"
 REAL_PATH=$REAL_PATH_SAVED
 check status_is 0
 check same_file "$BUILD" "$DEST/yabai-zig"
+
+setup refuses_a_build_that_names_no_commit
+fake_binary "$BUILD" "" "build from before the commit was recorded"
+run --dest "$DEST" --identity "Test ID"
+check status_is 1
+check contains "$CASE/out" "does not say which commit it was built from"
+check test "$(sum_of "$DEST/yabai-zig")" = "$OLD_SUM"
+check lacks "$STATE/calls" "--sign"
+
+setup force_installs_a_build_that_names_no_commit
+fake_binary "$BUILD" "" "build from before the commit was recorded"
+run --dest "$DEST" --identity "Test ID" --force
+check status_is 0
+check same_file "$BUILD" "$DEST/yabai-zig"
+
+setup outside_a_git_checkout_there_is_nothing_to_compare
+fake_binary "$BUILD" "" "build from a source tarball"
+rm "$STATE/head"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check same_file "$BUILD" "$DEST/yabai-zig"
+
+setup only_the_rule_for_this_binary_is_rewritten
+OTHER_SUM=1111111111111111111111111111111111111111111111111111111111111111
+{
+    printf '# old hash was sha256:%s %s\n' "$OTHER_SUM" "$DEST/yabai-zig"
+    printf 'me ALL=(root) NOPASSWD: sha256:%s /elsewhere/yabai-zig --load-sa\n' "$OTHER_SUM"
+    printf 'me ALL=(root) NOPASSWD: sha256:%s %s-other --load-sa\n' "$OTHER_SUM" "$DEST/yabai-zig"
+} >> "$SUDOERS"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check contains "$SUDOERS" "sha256:$(sum_of "$BUILD") $DEST/yabai-zig --load-sa"
+check contains "$SUDOERS" "# old hash was sha256:$OTHER_SUM"
+check contains "$SUDOERS" "sha256:$OTHER_SUM /elsewhere/yabai-zig --load-sa"
+check contains "$SUDOERS" "sha256:$OTHER_SUM $DEST/yabai-zig-other --load-sa"
+
+setup rule_for_another_path_is_left_alone
+printf 'me ALL=(root) NOPASSWD: sha256:%s /elsewhere/yabai-zig --load-sa\n' "$OLD_SUM" > "$SUDOERS"
+cp "$SUDOERS" "$CASE/sudoers.before"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check same_file "$SUDOERS" "$CASE/sudoers.before"
+check contains "$CASE/out" "has no sha256 rule for $DEST/yabai-zig"
+check lacks "$CASE/out" "updated the --load-sa rule"
+
+setup leaves_no_temporary_file_behind
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check test ! -e "$DEST/yabai-zig.new"
+
+setup uses_sudo_for_protected_locations
+echo "$DEST $CASE/sudoers.d" > "$STATE/locked"
+chmod u-w "$DEST" "$CASE/sudoers.d"
+run --dest "$DEST" --identity "Test ID"
+chmod u+w "$DEST" "$CASE/sudoers.d"
+check status_is 0
+check contains "$STATE/calls" "sudo cat $SUDOERS"
+check contains "$STATE/calls" "sudo install -m 755 $BUILD $DEST/yabai-zig.new"
+check contains "$STATE/calls" "sudo mv -f $DEST/yabai-zig.new $DEST/yabai-zig"
+check contains "$STATE/calls" "sudo install -m 440 -o root -g wheel"
+check same_file "$BUILD" "$DEST/yabai-zig"
+check contains "$SUDOERS" "sha256:$(sum_of "$BUILD") $DEST/yabai-zig --load-sa"
+
+setup service_that_runs_another_copy_is_reported
+echo /somewhere/else/yabai-zig > "$STATE/program"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check contains "$CASE/out" "it runs /somewhere/else/yabai-zig, not $DEST/yabai-zig"
+check lacks "$CASE/out" "the service is running the new build"
 
 setup missing_build
 rm "$BUILD"
