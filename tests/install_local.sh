@@ -329,6 +329,7 @@ setup force_installs_a_build_that_names_no_commit
 fake_binary "$BUILD" "" "build from before the commit was recorded"
 run --dest "$DEST" --identity "Test ID" --force
 check status_is 0
+check contains "$CASE/out" "was not compared with the checkout"
 check same_file "$BUILD" "$DEST/yabai-zig"
 
 setup outside_a_git_checkout_there_is_nothing_to_compare
@@ -351,6 +352,14 @@ check contains "$SUDOERS" "sha256:$(sum_of "$BUILD") $DEST/yabai-zig --load-sa"
 check contains "$SUDOERS" "# old hash was sha256:$OTHER_SUM"
 check contains "$SUDOERS" "sha256:$OTHER_SUM /elsewhere/yabai-zig --load-sa"
 check contains "$SUDOERS" "sha256:$OTHER_SUM $DEST/yabai-zig-other --load-sa"
+
+setup other_hashes_on_the_same_line_are_left_alone
+OTHER_SUM=1111111111111111111111111111111111111111111111111111111111111111
+printf 'me ALL=(root) NOPASSWD: sha256:%s /elsewhere/tool, sha256:%s %s --load-sa # was sha256:%s\n' \
+    "$OTHER_SUM" "$OLD_SUM" "$DEST/yabai-zig" "$OLD_SUM" > "$SUDOERS"
+run --dest "$DEST" --identity "Test ID"
+check status_is 0
+check contains "$SUDOERS" "sha256:$OTHER_SUM /elsewhere/tool, sha256:$(sum_of "$BUILD") $DEST/yabai-zig --load-sa # was sha256:$OLD_SUM"
 
 setup rule_for_another_path_is_left_alone
 printf 'me ALL=(root) NOPASSWD: sha256:%s /elsewhere/yabai-zig --load-sa\n' "$OLD_SUM" > "$SUDOERS"

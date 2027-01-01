@@ -65,6 +65,7 @@ if head=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null); then
     if [ -z "$built_commit" ]; then
         # A build from before --version named its commit is the likeliest stale one.
         [ "$force" -eq 1 ] || die "$BUILD does not say which commit it was built from, so it may be older than the checkout; run 'make install' first, or pass --force"
+        note "$BUILD does not say which commit it was built from, so it was not compared with the checkout"
     elif [ "${built_commit%-dirty}" != "$head" ] && [ "$force" -eq 0 ]; then
         die "$BUILD was built from $built_commit but the checkout is at $head; run 'make install' first, or pass --force"
     fi
@@ -123,17 +124,31 @@ fi
 update_sudoers=0
 if [ -e "$SUDOERS" ]; then
     $sudoers_sudo cat "$SUDOERS" > "$tmp/old"
-    # Only rules that name the binary being installed are touched; a rule for
-    # another path, or a hash in a comment, keeps its value.
+    # Only the hash that pins the binary being installed is touched. A hash
+    # for another path, even on the same line, or one in a comment, keeps
+    # its value.
     awk -v dest="$dest" -v sum="$new_sum" '
-        function names_dest(line,    at, rest) {
-            at = index(line, " " dest)
-            if (!at) return 0
-            rest = substr(line, at + length(dest) + 1)
-            return rest == "" || rest ~ /^[ \t,]/
+        function repin(text,    out, at, pre, rest, pin) {
+            out = ""
+            while ((at = index(text, dest)) > 0) {
+                pre = substr(text, 1, at - 1)
+                rest = substr(text, at + length(dest))
+                if ((rest == "" || rest ~ /^[ \t,]/) && match(pre, /sha256:[0-9a-fA-F]+[ \t]+$/)) {
+                    pin = substr(pre, RSTART)
+                    sub(/sha256:[0-9a-fA-F]+/, "sha256:" sum, pin)
+                    pre = substr(pre, 1, RSTART - 1) pin
+                }
+                out = out pre dest
+                text = rest
+            }
+            return out text
         }
-        !/^[ \t]*#/ && names_dest($0) { gsub(/sha256:[0-9a-fA-F]+/, "sha256:" sum) }
-        { print }
+        {
+            # A "#" starts a comment unless a digit follows it (a numeric ID).
+            hash = match($0, /#([^0-9]|$)/)
+            if (hash) print repin(substr($0, 1, hash - 1)) substr($0, hash)
+            else print repin($0)
+        }
     ' "$tmp/old" > "$tmp/new"
     if ! cmp -s "$tmp/old" "$tmp/new"; then
         visudo -cf "$tmp/new" >/dev/null || die "the updated sudoers rule did not validate; nothing was changed"
