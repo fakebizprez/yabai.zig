@@ -26,14 +26,19 @@ status_is() { [ "$status" -eq "$1" ]; }
 sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 # A stand-in for the daemon: answers --version, and when started without
-# arguments records that it was started from the terminal.
+# arguments records that it was started from the terminal. It is slow on
+# purpose, so a test that does not wait for it fails every time.
 fake_binary() { # path commit marker
     cat > "$1" <<EOF
 #!/bin/sh
 # $3
 case "\${1:-}" in
     --version) echo "yabai-zig-v7.1.25+$2";;
-    *) : > "\$STATE/direct-started"; [ ! -e "\$STATE/direct-ok" ] || : > "\$STATE/running";;
+    *)
+        /bin/sleep 0.2
+        : > "\$STATE/direct-started"
+        [ ! -e "\$STATE/direct-ok" ] || : > "\$STATE/running"
+        : > "\$STATE/direct-done";;
 esac
 EOF
     chmod 755 "$1"
@@ -97,6 +102,21 @@ case "$*" in
 esac
 EOF
 
+    # The script sleeps once after asking the service to start, and once more
+    # after starting the daemon from the terminal. The daemon starts in the
+    # background, so the second sleep waits for it to finish instead of racing it.
+    cat > "$STUBS/sleep" <<'EOF'
+#!/bin/sh
+n=$(($(cat "$STATE/sleeps" 2>/dev/null || echo 0) + 1))
+echo "$n" > "$STATE/sleeps"
+[ "$n" -ge 2 ] || exit 0
+i=0
+while [ ! -e "$STATE/direct-done" ] && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+done
+EOF
+
     cat > "$STUBS/sudo" <<'EOF'
 #!/bin/sh
 echo "sudo $*" >> "$STATE/calls"
@@ -134,6 +154,7 @@ setup() {
 }
 
 run() {
+    rm -f "$STATE/sleeps"
     PATH="$STUBS:$REAL_PATH" \
     YABAI_ZIG_BUILD="$BUILD" YABAI_ZIG_SUDOERS="$SUDOERS" YABAI_ZIG_START_WAIT=0 \
     YABAI_ZIG_SIGN_IDENTITY="${IDENTITY_ENV:-}" \
