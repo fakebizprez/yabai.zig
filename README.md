@@ -54,6 +54,10 @@ yabai-zig --install-service && yabai-zig --start-service
 macOS asks for Accessibility permission on first launch; restart the service after granting it.
 To keep that permission across rebuilds, sign the binary with a stable identity: create a code-signing certificate named `yabai-zig-cert` in Keychain Access, then run `make sign` before the `cp` step, on the first install and after every rebuild.
 
+To upgrade an installed copy after a rebuild, run `make install && scripts/install-local`.
+It signs the build with the identity the installed binary already uses, replaces the installed file, updates the sha256 in the `--load-sa` sudoers rule, and restarts the service; `scripts/install-local --help` lists the options.
+`yabai-zig --version` names the commit a binary was built from, as in `yabai-zig-v7.1.25+f9d0154`, so you can tell whether the installed copy is behind the source.
+
 Run the headless test suite with `cd tests && make`.
 
 ## Configuration

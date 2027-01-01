@@ -1,6 +1,13 @@
 FRAMEWORK_PATH = -F/System/Library/PrivateFrameworks
 FRAMEWORK      = -framework Carbon -framework Cocoa -framework CoreServices -framework CoreVideo -framework SkyLight
 CLI_FLAGS      =
+# The commit the binary is built from, printed by --version as "+<commit>", with
+# "-dirty" when tracked files differ from it. Empty outside a git checkout;
+# `make GIT_COMMIT=` builds without it.
+ifndef GIT_COMMIT
+GIT_COMMIT    := $(shell c=$$(git rev-parse --short=7 HEAD 2>/dev/null) || exit 0; [ -z "$$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || c="$$c-dirty"; echo "$$c")
+endif
+VERSION_FLAGS  = -DBUILD_COMMIT=\"$(GIT_COMMIT)\"
 BUILD_FLAGS    = -std=c11 -Wall -Wextra -g -O0 -fvisibility=hidden -mmacosx-version-min=11.0 -fno-objc-arc -arch x86_64 -arch arm64 -sectcreate __TEXT __info_plist $(INFO_PLIST)
 BUILD_PATH     = ./bin
 DOC_PATH       = ./doc
@@ -75,5 +82,5 @@ $(ZIG_STAMP): $(ZIG_SRC) ./src/zig_abi.h ./zig/build.sh ./zig/ZIG_VERSION
 
 $(BUILD_PATH)/yabai-zig: $(YABAI_SRC) $(YABAI_DEPS) $(INFO_PLIST)
 	mkdir -p $(BUILD_PATH)
-	xcrun clang $(YABAI_SRC) $(BUILD_FLAGS) $(CLI_FLAGS) $(FRAMEWORK_PATH) $(FRAMEWORK) -o $@
+	xcrun clang $(YABAI_SRC) $(BUILD_FLAGS) $(VERSION_FLAGS) $(CLI_FLAGS) $(FRAMEWORK_PATH) $(FRAMEWORK) -o $@
 	codesign -fs - $@

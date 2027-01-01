@@ -1,0 +1,238 @@
+#!/bin/sh
+# Install the build in bin/ on this Mac in one step: sign it, replace the
+# installed binary, update the --load-sa sudoers rule, and restart the service.
+# Build first with `make install`, then run this as yourself (not with sudo);
+# it asks for your password when a step needs it.
+#
+# Usage: scripts/install-local [--identity NAME] [--dest DIR] [--force] [--no-restart]
+#
+#   --identity NAME  Code-signing identity. Default: $YABAI_ZIG_SIGN_IDENTITY,
+#                    else the identity the installed binary is signed with,
+#                    else "yabai-zig-cert" when the keychain has it, else the
+#                    build keeps its ad-hoc signature.
+#   --dest DIR       Directory to install into. Default: the directory of the
+#                    yabai-zig on your PATH, else /usr/local/bin.
+#   --force          Install even when bin/yabai-zig was built from a different
+#                    commit than the checkout is at.
+#   --no-restart     Leave the running daemon alone.
+#
+# macOS ties the Accessibility approval to the signature. A build signed with
+# the same identity as the installed one keeps the approval. Any other build
+# has to be approved again in System Settings before the service can start it;
+# until then this script starts it from the terminal so you are not left
+# without window management, and exits with status 2.
+
+set -eu
+
+LABEL=com.fakebizprez.yabai-zig
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+# These three exist for tests/install_local.sh.
+BUILD=${YABAI_ZIG_BUILD:-$ROOT/bin/yabai-zig}
+SUDOERS=${YABAI_ZIG_SUDOERS:-/private/etc/sudoers.d/yabai-zig}
+START_WAIT=${YABAI_ZIG_START_WAIT:-6}
+
+identity=${YABAI_ZIG_SIGN_IDENTITY:-}
+dest_dir=
+force=0
+restart=1
+
+note() { echo "install-local: $*"; }
+die() { echo "install-local: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --identity) [ $# -ge 2 ] || die "--identity needs a name"; identity=$2; shift 2;;
+        --dest) [ $# -ge 2 ] || die "--dest needs a directory"; dest_dir=$2; shift 2;;
+        --force) force=1; shift;;
+        --no-restart) restart=0; shift;;
+        -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+        *) die "unknown option '$1' (see --help)";;
+    esac
+done
+
+[ "$(id -u)" -ne 0 ] || die "run this as yourself, not with sudo; signing needs your keychain"
+[ -x "$BUILD" ] || die "no build at $BUILD; run 'make install' first"
+
+# Refuse a build that does not match the checkout. An old binary installed
+# from a newer checkout looks current and silently lacks the newer fixes.
+built=$("$BUILD" --version)
+case "$built" in
+    *+*) built_commit=${built#*+};;
+    *) built_commit=;;
+esac
+if head=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null); then
+    if [ -z "$built_commit" ]; then
+        # A build from before --version named its commit is the likeliest stale one.
+        [ "$force" -eq 1 ] || die "$BUILD does not say which commit it was built from, so it may be older than the checkout; run 'make install' first, or pass --force"
+        note "$BUILD does not say which commit it was built from, so it was not compared with the checkout"
+    elif [ "${built_commit%-dirty}" != "$head" ] && [ "$force" -eq 0 ]; then
+        die "$BUILD was built from $built_commit but the checkout is at $head; run 'make install' first, or pass --force"
+    fi
+    dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null || true)
+    if [ "$built_commit" != "${built_commit%-dirty}" ] || [ -n "$dirty" ]; then
+        note "the build or the checkout has uncommitted changes, so they may not match"
+    fi
+fi
+
+if [ -z "$dest_dir" ]; then
+    installed=$(command -v yabai-zig 2>/dev/null || true)
+    case "$installed" in
+        /*) dest_dir=$(dirname "$installed");;
+        *) dest_dir=/usr/local/bin;;
+    esac
+fi
+[ -d "$dest_dir" ] || die "$dest_dir is not a directory"
+dest=$dest_dir/yabai-zig
+[ ! "$BUILD" -ef "$dest" ] || die "$dest is the build itself; pass --dest"
+
+signing_authority() { codesign -dvv "$1" 2>&1 | sed -n 's/^Authority=//p' | head -n 1; }
+# An ad-hoc signature has an implicit requirement, printed behind a "# ".
+requirement() { codesign -d -r- "$1" 2>/dev/null | sed -n -E 's/^(# )?designated => //p'; }
+
+if [ -z "$identity" ] && [ -e "$dest" ]; then
+    identity=$(signing_authority "$dest")
+fi
+if [ -z "$identity" ] && security find-identity -p codesigning 2>/dev/null | grep -q '"yabai-zig-cert"'; then
+    identity=yabai-zig-cert
+fi
+
+if [ -z "$identity" ]; then
+    note "no signing identity, so the build keeps its ad-hoc signature and needs a new approval on every install"
+elif [ "$(signing_authority "$BUILD")" = "$identity" ]; then
+    note "already signed with $identity"
+else
+    codesign --force --timestamp=none --sign "$identity" "$BUILD" || die "could not sign with '$identity'"
+    note "signed with $identity"
+fi
+
+if [ ! -e "$dest" ] || [ "$(requirement "$dest")" != "$(requirement "$BUILD")" ]; then
+    note "this build's signature differs from the installed one, so macOS will need to approve it again"
+fi
+
+new_sum=$(shasum -a 256 "$BUILD" | cut -d' ' -f1)
+old_sum=$(shasum -a 256 "$dest" 2>/dev/null | cut -d' ' -f1 || true)
+
+# Work out the new sudoers rule before anything is replaced, so a rule that
+# does not validate stops the install while the old binary and rule still match.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sudoers_sudo=sudo
+if [ -w "$(dirname "$SUDOERS")" ] && { [ ! -e "$SUDOERS" ] || [ -r "$SUDOERS" ]; }; then
+    sudoers_sudo=
+fi
+update_sudoers=0
+if [ -e "$SUDOERS" ]; then
+    $sudoers_sudo cat "$SUDOERS" > "$tmp/old"
+    # Only the hash that pins the binary being installed is touched. A hash
+    # for another path, even on the same line, or one in a comment, keeps
+    # its value.
+    awk -v dest="$dest" -v sum="$new_sum" '
+        function repin(text,    out, at, pre, rest, pin) {
+            out = ""
+            while ((at = index(text, dest)) > 0) {
+                pre = substr(text, 1, at - 1)
+                rest = substr(text, at + length(dest))
+                if ((rest == "" || rest ~ /^[ \t,]/) && match(pre, /sha256:[0-9a-fA-F]+[ \t]+$/)) {
+                    pin = substr(pre, RSTART)
+                    sub(/sha256:[0-9a-fA-F]+/, "sha256:" sum, pin)
+                    pre = substr(pre, 1, RSTART - 1) pin
+                }
+                out = out pre dest
+                text = rest
+            }
+            return out text
+        }
+        {
+            # A "#" starts a comment unless a digit follows it (a numeric ID).
+            hash = match($0, /#([^0-9]|$)/)
+            if (hash) print repin(substr($0, 1, hash - 1)) substr($0, hash)
+            else print repin($0)
+        }
+    ' "$tmp/old" > "$tmp/new"
+    if ! cmp -s "$tmp/old" "$tmp/new"; then
+        visudo -cf "$tmp/new" >/dev/null || die "the updated sudoers rule did not validate; nothing was changed"
+        update_sudoers=1
+    elif ! grep -F " $dest" "$tmp/old" | grep -q "sha256:$new_sum"; then
+        note "$SUDOERS has no sha256 rule for $dest; left unchanged"
+    fi
+else
+    note "no $SUDOERS, so there is no --load-sa rule to update"
+fi
+
+dest_sudo=sudo
+[ ! -w "$dest_dir" ] || dest_sudo=
+if [ "$new_sum" = "$old_sum" ]; then
+    note "$dest is already this build"
+else
+    # Write the new file beside the old one and rename it into place, so the
+    # path is never left without a binary. The rename makes the path a new
+    # file; macOS 27.3 kills a binary whose contents were overwritten in place.
+    $dest_sudo install -m 755 "$BUILD" "$dest.new"
+    $dest_sudo mv -f "$dest.new" "$dest"
+    note "installed $dest ($built)"
+fi
+
+if [ "$update_sudoers" -eq 1 ]; then
+    if [ -n "$sudoers_sudo" ]; then
+        sudo install -m 440 -o root -g wheel "$tmp/new" "$SUDOERS"
+    else
+        install -m 440 "$tmp/new" "$SUDOERS"
+    fi
+    note "updated the --load-sa rule in $SUDOERS"
+fi
+
+if [ "$restart" -eq 0 ]; then
+    note "left the running daemon alone (--no-restart)"
+    exit 0
+fi
+
+uid=$(id -u)
+service="gui/$uid/$LABEL"
+if ! launchctl print "$service" >/dev/null 2>&1; then
+    note "the $LABEL service is not loaded; start it with: yabai-zig --start-service"
+    exit 0
+fi
+
+# The service file records the path it was installed from, which can be a
+# different copy than the one just replaced.
+program=$(launchctl print "$service" 2>/dev/null | sed -n 's/^[[:space:]]*program = //p' | head -n 1)
+
+running() { pgrep -u "$uid" -x yabai-zig >/dev/null 2>&1; }
+
+# Also stops a copy started by hand, which would hold the lock the service needs.
+pkill -u "$uid" -x yabai-zig 2>/dev/null || true
+launchctl kickstart -k "$service" >/dev/null
+sleep "$START_WAIT"
+if running; then
+    if [ -z "$program" ]; then
+        note "the service restarted, but launchctl did not say which binary it runs, so it may not be $dest"
+    elif [ "$program" != "$dest" ]; then
+        note "the service restarted, but it runs $program, not $dest; reinstall the service from $dest to switch it over"
+    else
+        note "the service is running the new build"
+    fi
+    exit 0
+fi
+
+# The daemon exits at once when macOS has not approved it. Start it from this
+# terminal instead, which works when the terminal itself has the permission.
+log="/tmp/yabai-zig_$(id -un)"
+(nohup "$dest" >>"$log.out.log" 2>>"$log.err.log" </dev/null &)
+sleep "$START_WAIT"
+
+{
+    echo "install-local: macOS has not approved this build, so the service cannot start it."
+    echo "  Approve $dest in System Settings > Privacy & Security:"
+    echo "    macOS 27.3 and later: System & App Protection Override. Add it with +"
+    echo "                          and choose Override System Protections."
+    echo "    macOS 27.0 to 27.2:   Device Control and Data Access."
+    echo "    macOS 26 and earlier: Accessibility."
+    echo "  Remove any older yabai-zig entry first, then run this script again."
+    if running; then
+        echo "  Until then it runs from this terminal and will not start on its own after a reboot."
+    else
+        echo "  It could not be started from this terminal either; see $log.err.log."
+    fi
+} >&2
+exit 2

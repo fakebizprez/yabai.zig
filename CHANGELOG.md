@@ -9,11 +9,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Pure-logic modules (geometry, message tokenizing and frame decoding, view tree, easing, rules, window math, display serialization, mouse drop action) ported to Zig and called from C through a C ABI; see [doc/zig-baseline.md](doc/zig-baseline.md).
 - macOS 27 support backported from [Christian-SC26/yabai](https://github.com/Christian-SC26/yabai): version detection, modern window notifications, and Space-switching gestures that work with SIP enabled.
 - Headless parity tests comparing each Zig port against the original C.
+- `scripts/install-local` installs the build in `bin/` in one step: it signs it with the identity the installed binary uses, replaces the installed file, updates the sha256 in the `--load-sa` sudoers rule, and restarts the service. It refuses a build that was made from a different commit than the checkout, or that does not name its commit.
 
 ### Changed
 - The program, socket, config file (`~/.config/yabai-zig/yabai-zigrc`), environment variables (`YABAI_ZIG_*`), scripting addition, and launchd label (`com.fakebizprez.yabai-zig`) are renamed so yabai-zig can run next to upstream yabai.
 - Socket frames are validated before they are decoded.
 - Every build is ad-hoc signed; `make sign` (and a release with a certificate configured) replaces that with a stable identity.
+- `--version` names the commit the binary was built from, as in `yabai-zig-v7.1.25+f9d0154` (`-dirty` is appended for a build with uncommitted changes), so an installed binary that is behind the source can be told apart. A build outside a git checkout, or with `make GIT_COMMIT=`, prints the version alone.
 
 ### Fixed
 - Moving windows between Spaces silently did nothing on macOS 27.3: the system ignores the bridged window-management operation without an error. Window moves now go through the Dock scripting addition first and fall back to the bridged operation when the payload request fails, so the fix needs a loaded payload; with SIP enabled, window moves stay broken on 27.3.
