@@ -4,7 +4,7 @@ name: Release
 # calls this one. Or push an annotated tag yourself, named after the version
 # the binary reports:
 #
-#   git tag -a v7.1.25 -m "release notes..."   # must match `yabai-zig --version`
+#   git tag -a v7.1.25 -m "release notes..."   # must match `yabai-zig --version`, ignoring its +commit suffix
 #   git push origin v7.1.25
 #
 # The tag message becomes the release notes. A suffix (-alpha, -beta, -rc,
@@ -78,7 +78,9 @@ jobs:
       run: |
         TAG_VERSION="${TAG_NAME#v}"
         BASE_VERSION="${TAG_VERSION%%-*}"
+        # --version also names the commit ("+abc1234"); the tag is compared to the version alone.
         BIN_VERSION="$(bin/yabai-zig --version)"
+        BIN_VERSION="${BIN_VERSION%%+*}"
         if [ "$BIN_VERSION" != "yabai-zig-v$BASE_VERSION" ]; then
           echo "::error::Tag $TAG_NAME does not match the binary ($BIN_VERSION). Update MAJOR/MINOR/PATCH in src/yabai-zig.c or fix the tag."
           exit 1

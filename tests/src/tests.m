@@ -120,6 +120,7 @@ typedef TEST_SIG(function);
     TEST_ENTRY(zig_cli_help_golden)                              \
     TEST_ENTRY(zig_cli_help_domains)                             \
     TEST_ENTRY(zig_cli_version_shape)                            \
+    TEST_ENTRY(zig_cli_version_shape_cases)                      \
     TEST_ENTRY(zig_cli_message_no_args)                          \
     TEST_ENTRY(zig_util_balance_clamp)                           \
     TEST_ENTRY(zig_util_json_bool)                               \

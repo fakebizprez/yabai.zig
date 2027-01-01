@@ -74,7 +74,7 @@ Options
     Output debug information to stdout.
 
 *--version*, *-v*::
-    Print version to stdout and exit.
+    Print version to stdout and exit. A binary built from a git checkout also names its commit, as in 'yabai-zig-v7.1.25+f9d0154', with '-dirty' appended when it was built from uncommitted changes.
 
 *--help*, *-h*::
     Print options to stdout and exit.
