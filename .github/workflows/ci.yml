@@ -43,4 +43,4 @@ jobs:
       run: make install
 
     - name: Lint shell scripts
-      run: sh -n zig/build.sh && bash -n scripts/codesign
+      run: sh -n zig/build.sh && bash -n scripts/codesign && sh -n scripts/install-local && sh -n tests/install_local.sh

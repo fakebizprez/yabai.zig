@@ -36,6 +36,7 @@ $(ZIG_OBJ): ../zig/bin/build.stamp ;
 run:
 	./bin/tests
 	./bin/osax27
+	sh ./install_local.sh
 	@if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 ./bin/tests-x86_64; \
 	else echo "skipping x86_64 test run: Rosetta is not installed"; fi
 

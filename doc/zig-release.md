@@ -79,6 +79,20 @@ Found after the 27.3 update on Apple Silicon, 2026-12-19.
   `launchctl kickstart -k gui/$(id -u)/com.fakebizprez.yabai-zig`.
 - Startup can take about two minutes while the daemon searches for
   windows on inactive Spaces; the socket appears only after that.
+- On 27.3 the Accessibility list for apps like this one is named
+  System & App Protection Override (Device Control and Data Access on
+  27.0 to 27.2). macOS shows no prompt: add the binary with + and choose
+  Override System Protections. A binary signed with a stable identity
+  is expected to keep the approval when it is rebuilt with the same
+  identity; that has not yet been confirmed on 27.3.
+- `scripts/install-local` does the install steps above in one run: it
+  signs the build with the installed binary's identity, replaces the
+  file, updates the sudoers sha256, and restarts the service. If macOS
+  has not approved the build it starts the daemon from the terminal,
+  which works when the terminal has the permission, and exits 2.
+- `--version` names the commit the binary was built from. On 2027-01-01
+  the installed binary was found to predate the window-to-space fix
+  above by nine days; both printed `yabai-zig-v7.1.25`.
 
 ## Known issues
 
